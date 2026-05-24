@@ -1,0 +1,11 @@
+{
+  "name": "copydesigner",
+  "owner": { "name": "kashnigahbaruda" },
+  "plugins": [
+    {
+      "name": "apply-style",
+      "source": "./",
+      "description": "Apply a copydesigner Style Bundle to your project's shadcn components, or interpretively to any Tailwind / other project."
+    }
+  ]
+}
