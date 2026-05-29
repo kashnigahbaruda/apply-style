@@ -61,16 +61,19 @@ function mutateScope(literal, mutator, reason) {
 
 // ─── Radius ─────────────────────────────────────────────────────────
 
+// Tier 3 radius tokens live in Tailwind v4's `--radius-*` namespace, so each
+// auto-generates a named utility (`--radius-button` → `rounded-button`). We emit
+// that named utility rather than the verbose `rounded-[var(--…)]` arbitrary form.
 const RADIUS_VAR_PREFIXES = new Set([
-  '--button-radius',
-  '--card-radius',
-  '--input-radius',
-  '--badge-radius',
-  '--pill-radius',
+  '--radius-button',
+  '--radius-card',
+  '--radius-input',
+  '--radius-badge',
+  '--radius-pill',
 ])
 // Class-boundary regex. `(?<![\w-])` and `(?![\w-])` ensure we match a
 // standalone Tailwind class — `drop-shadow-md` must not yield a match for
-// `shadow-md`, and `shadow-[var(--…)]` must not yield a match for `shadow`.
+// `shadow-md`, and the named `rounded-button` must not be clipped to `rounded`.
 const RADIUS_RE_SRC = String.raw`(?<![\w-])rounded(?:-(?:none|sm|md|lg|xl|2xl|3xl|full))?(?![\w-])`
 
 emitSlotEdits({
@@ -79,7 +82,7 @@ emitSlotEdits({
     const v = e?.anatomy?.radius?.primaryVarRef
     return v && RADIUS_VAR_PREFIXES.has(v) ? v : null
   },
-  toClass: (v) => `rounded-[var(${v})]`,
+  toClass: (v) => `rounded-${v.replace(/^--radius-/, '')}`,
   reSrc: RADIUS_RE_SRC,
 })
 
@@ -87,13 +90,16 @@ emitSlotEdits({
 
 const SHADOW_RE_SRC = String.raw`(?<![\w-])shadow(?:-(?:xs|sm|md|lg|xl|2xl|inner|none))?(?![\w-])`
 
+// Shadow tokens are emitted under Tailwind v4's `--shadow-*` namespace, so a
+// named utility already exists (`--shadow-soft-lift` → `shadow-soft-lift`). Emit
+// that rather than the verbose `shadow-[var(--…)]` arbitrary form.
 emitSlotEdits({
   label: 'shadow',
   pickVar: (e) => {
     const v = e?.anatomy?.shadow?.primaryVarRef
     return v && v.startsWith('--shadow-') ? v : null
   },
-  toClass: (v) => `shadow-[var(${v})]`,
+  toClass: (v) => `shadow-${v.replace(/^--shadow-/, '')}`,
   reSrc: SHADOW_RE_SRC,
 })
 

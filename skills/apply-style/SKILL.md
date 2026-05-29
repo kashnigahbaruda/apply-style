@@ -42,7 +42,14 @@ No `components.json` ⇒ **universal mode**: an interpretive, agent-driven pass 
    - If `arg` or `probe` and the bundle is already at `design/<slug>/` (or the user declines relocation), just persist via `node "$CLAUDE_SKILL_DIR/scripts/save-config.mjs" <BUNDLE_PATH> <STYLE_TITLE>`. The script's JSON output includes `isAtRecommendedLocation` so you can confirm the check.
    - **When `projectKind` is `universal`, append `--universal`** to the `save-config.mjs` call (e.g. `… save-config.mjs ./design/<slug> "<Style Title>" --universal`) so the CLAUDE.md prose describes the interpretive pass instead of the shadcn UI pass.
 
-2. **Confirm imports.** (shadcn only — universal mode wires tokens in its own step.) Read the entry CSS (`discover.entryCss`). If it doesn't `@import` the Bundle's `theme.css` and `shadcn.css`, surface the exact lines to add — don't auto-edit.
+2. **Merge the Style's tokens into your entry stylesheet.** (shadcn only — universal mode wires tokens in its own step.) Don't `@import` the Bundle's CSS from `design/<slug>/` — that vendors a copy and leaves the project's real tokens elsewhere. Instead **merge the token definitions into the project's own entry stylesheet** (`discover.entryCss` — its name varies: `styles.css`, `globals.css`, `app.css`, `index.css`, …). The `design/<slug>/` Bundle stays as the source-of-truth reference artifact; nothing imports it at build time.
+
+   This is an interpretive Edit (block-merging is a judgement call), so **show the full diff and apply only on the user's accept** — there's no script for it. Steps:
+   - Read the Bundle's `theme.css` and `shadcn.css`, and the project's entry CSS.
+   - **`@theme`**: merge the body of `theme.css`'s `@theme { … }` into the project's existing `@theme { … }` block. If the project has none, create one immediately after `@import "tailwindcss";`. On token-name conflicts the Style's value wins; **preserve** project-only tokens the Style doesn't mention. Carry over the `@custom-variant dark (…)` line (if present) above the block.
+   - **shadcn `:root` / `.dark`**: merge `shadcn.css`'s `:root { … }` variable mappings (and its `.dark { … }` block, if present) into the project's `:root` / `.dark`. Same conflict rule — Style wins, project-only vars preserved.
+   - **Clean up**: remove any now-redundant `@import ".../design/<slug>/theme.css"` / `shadcn.css` lines the merge replaces. Leave unrelated imports (fonts, `signatures.css`, plugins) untouched.
+   - **Tailwind v3 consumers**: the `@theme` block is inert. Translate the token *values* into the project's `tailwind.config.*` / `:root` instead (same as universal-mode v3 wiring below).
 
 3. **Pick the mode.** First branch on `discover.projectKind`:
    - `universal` → **[Universal mode](#universal-mode)** (interpretive only — there is no `uiDir`). Skip the arg-based UI-pass routing below.
@@ -87,7 +94,7 @@ Triggered when `discover.projectKind === 'universal'` (no `components.json`, so 
 The goal that overrides everything: **make the result match the source site the Style was captured from.** DESIGN.md is your proxy for that site — use *all* of it, not just the narrative sections.
 
 10. **Wire the tokens in.** Look at `discover.tailwindVersion`:
-    - **`v4`** → propose adding `@import "<bundle>/theme.css";` to `discover.entryCss` (right after its `@import "tailwindcss";`). theme.css is a v4 `@theme {}` drop-in, so this lights up the Style's palette / spacing / radii as utilities directly.
+    - **`v4`** → **merge** the body of `theme.css`'s `@theme { … }` block into the project's own entry stylesheet (`discover.entryCss`), into its existing `@theme { … }` (or a new one right after `@import "tailwindcss";`). Don't `@import` the Bundle — merge so the Style's palette / spacing / radii live in the project's canonical stylesheet and light up as utilities. Style wins on conflicts; preserve project-only tokens; carry over `@custom-variant dark` + any `.dark {}`. The `design/<slug>/` Bundle stays a reference artifact.
     - **`v3` / `unknown` / no entry CSS** → theme.css's `@theme` block is inert here. Instead, translate the token *values* from `theme.css` (and the token tables in DESIGN.md) into whatever the project actually uses — its `tailwind.config.*`, `:root` CSS variables, or hand-written CSS. Adapt; don't assume utilities exist.
     - `shadcn.css` is **not** used in universal mode — it only remaps shadcn variable names.
     - Token wiring is a normal interpretive Edit: show the proposed change and let the user accept before applying.
@@ -108,7 +115,7 @@ After any mode, print:
 
 ## Idempotency
 
-The skill is safe to re-run. UI-pass edits detect already-applied state by looking for the var-ref form (`rounded-[var(--button-radius)]`, the signature class). Interpretive edits are shown to the user before applying, so re-runs don't accidentally double-edit.
+The skill is safe to re-run. UI-pass edits detect already-applied state by looking for the named utility (`rounded-button`, `shadow-soft-lift`, the signature class) — `propose-edits.mjs` skips any target the file already contains. Interpretive edits are shown to the user before applying, so re-runs don't accidentally double-edit.
 
 ## Scripts
 

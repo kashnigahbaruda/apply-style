@@ -15,7 +15,7 @@ A Component entry in DESIGN.md looks like this (produced by `src/server/pipeline
 - `background`: `var(--color-primary)` → `var(--color-deep-black)` → `#09090b`
 - `foreground`: `var(--color-primary-foreground)` → `var(--color-pure-canvas)` → `#ffffff`
 - `border`: 1px solid `var(--color-border)` → `var(--color-hairline)` → `#ebebed`
-- `radius`: `var(--button-radius)` → `var(--radius-buttons)` → `8px`
+- `radius`: `var(--radius-button)` → `8px`
 - `padding`: `12px` × `24px`
 - `font`: `14px` / weight `500`
 - `shadow`: `var(--shadow-button-lift)`
@@ -44,8 +44,8 @@ Prose paragraph describing the flourish.
 
 | Anatomy slot | Canonical token detected | className edit |
 |--------------|--------------------------|----------------|
-| `radius` references `--button-radius` / `--card-radius` / `--input-radius` / `--badge-radius` / `--pill-radius` | the exact Tier 3 var | replace `rounded-{none,sm,md,lg,xl,2xl,3xl,full}` with `rounded-[var(--<tier-3>)]` in the entry's scope; **append** the class if the scope has no `rounded-*` token; **remove** any `rounded-*` from a scope whose entry doesn't declare a radius (see "Absence policy" below) |
-| `shadow` references `--shadow-*` | exact var name | replace `shadow-{xs,sm,md,lg,xl,2xl,inner,none}` with `shadow-[var(--shadow-name)]` in the entry's scope; **append** the class if the scope has no `shadow-*` token; **remove** any `shadow-*` from a scope whose entry doesn't declare a shadow |
+| `radius` references `--radius-button` / `--radius-card` / `--radius-input` / `--radius-badge` / `--radius-pill` | the exact Tier 3 var | replace `rounded-{none,sm,md,lg,xl,2xl,3xl,full}` with the **named utility** `rounded-{button,card,input,badge,pill}` in the entry's scope; **append** the class if the scope has no `rounded-*` token; **remove** any `rounded-*` from a scope whose entry doesn't declare a radius (see "Absence policy" below) |
+| `shadow` references `--shadow-*` | exact var name | replace `shadow-{xs,sm,md,lg,xl,2xl,inner,none}` with the **named utility** `shadow-<name>` (e.g. `--shadow-soft-lift` → `shadow-soft-lift`) in the entry's scope; **append** the class if the scope has no `shadow-*` token; **remove** any `shadow-*` from a scope whose entry doesn't declare a shadow |
 | `padding` literal e.g. `12px × 24px` | n/a (don't edit) | leave as-is — Tier 2 spacing scale already handles via `p-N` utilities |
 | `font` literal e.g. `14px / 500` | n/a | leave as-is — `--text-*` scale handles it |
 | `background` / `foreground` / `border` | Tier 2 alias (`--color-primary`, `--color-foreground`, `--color-border`) | **no edit** — shadcn.css already maps `bg-primary`, `text-foreground`, `border-border` to the right Tier 2 alias |
@@ -114,9 +114,11 @@ The skill applies edits to **all** className-shaped string literals matched by t
 
 The skill considers a file "already styled" if it contains ANY of:
 
-- `rounded-[--button-radius]`, `rounded-[--card-radius]`, etc. — the Tailwind v4 arbitrary-property form using a Tier 3 var.
-- `shadow-[var(--shadow-` — a Tier 1 shadow var ref.
+- `rounded-button`, `rounded-card`, `rounded-input`, `rounded-badge`, `rounded-pill` — the named Tier 3 radius utilities (auto-generated from the `--radius-*` tokens).
+- `shadow-<name>` for a Style shadow (e.g. `shadow-soft-lift`) — the named utility auto-generated from a `--shadow-*` token.
 - Any signature class previously stamped into the file (the skill keeps a soft contract: the signature class names always start with `signature-` or end with `-signature`).
+
+(The script detects already-applied state structurally — `source.includes(target)` — so these markers are descriptive, not a separate code path.)
 
 Force re-apply: the user removes one of these markers and re-runs.
 
@@ -140,9 +142,16 @@ In order:
 
 If multiple Bundle candidates exist at any layer (e.g., `styles/chatbase-co/` AND `styles/linear/`), the skill asks which to apply.
 
-## Tailwind v4 arbitrary-property syntax
+## Tailwind v4 named utilities
 
-This skill targets **Tailwind v4** specifically. The `rounded-[--button-radius]` form is v4-specific (it expands to `border-radius: var(--button-radius)`). If the consumer is on Tailwind v3, the skill should warn and offer the `var()` form: `rounded-[var(--button-radius)]`.
+This skill targets **Tailwind v4** specifically, and emits **named utilities** rather than the verbose arbitrary-value form. In v4, a token registered in `@theme {}` under a recognised namespace auto-generates a matching utility:
+
+- `--radius-button: 24px` → `rounded-button` (the `--radius-*` namespace → `rounded-*`).
+- `--shadow-soft-lift: …` → `shadow-soft-lift` (the `--shadow-*` namespace → `shadow-*`).
+
+This is why the Bundle's Tier 3 radii are named `--radius-button` / `--radius-card` / etc. (not `--button-radius`) — the namespace prefix is what makes `rounded-button` exist. The skill relies on the Bundle's `theme.css` having merged those tokens into the project's `@theme` (see SKILL.md → "Merge the Style's tokens").
+
+**Tailwind v3 fallback:** v3 does not auto-generate utilities from CSS variables. If the consumer is on v3, the named utilities won't exist — fall back to the arbitrary `var()` form (`rounded-[var(--radius-button)]`, `shadow-[var(--shadow-soft-lift)]`) and warn.
 
 Detection: read the consumer's `tailwind.config.*` if present, OR look at the Tailwind entry CSS for `@import "tailwindcss"` (v4) vs `@tailwind base; @tailwind components; @tailwind utilities;` (v3).
 
@@ -166,7 +175,7 @@ When `discover.projectKind` is `universal` (no `components.json`), the determini
 
 - **No `propose-edits.mjs`.** Component anatomy (radius / shadow / color / type) is read straight from DESIGN.md's token tables + Component entries and applied by hand via the Edit tool, using the project's own styling mechanism (utility classes if Tailwind, otherwise CSS).
 - **`shadcn.css` is unused** — it only remaps shadcn variable names. `theme.css` (the v4 `@theme {}` drop-in) and the DESIGN.md token tables are the guide.
-- **Token wiring is a proposed Edit**, shown before applying — unlike the shadcn path's surface-the-import-line-only convention. On Tailwind **v4**, propose importing `theme.css`; on v3 / non-Tailwind, translate the token *values* into the project's `tailwind.config.*` / `:root` / CSS.
+- **Token wiring is a proposed Edit**, shown before applying. On Tailwind **v4**, **merge** `theme.css`'s `@theme {}` body into the project's own entry stylesheet (don't `@import` the Bundle — same merge convention as the shadcn path's Step 2); on v3 / non-Tailwind, translate the token *values* into the project's `tailwind.config.*` / `:root` / CSS.
 - The interpretive table above (DESIGN.md sections by target type) applies unchanged.
 
 ## Edge cases
