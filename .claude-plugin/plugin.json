@@ -1,6 +1,6 @@
 {
   "name": "apply-style",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Apply a copydesigner Bundle (DESIGN.md + theme.css + shadcn.css) to a project — shadcn-aware but shadcn-optional.",
   "author": { "name": "kashnigahbaruda" }
 }
