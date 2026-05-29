@@ -1,6 +1,6 @@
 ---
 name: apply-style
-description: Apply a copydesigner Bundle (DESIGN.md + theme.css + shadcn.css) to a project — shadcn-aware but shadcn-optional. In a shadcn project (has components.json), two modes: (a) UI-component mode rewrites className strings on installed shadcn primitives (Button/Card/Badge etc.) so radius, shadow, and signature flourishes match the Style; (b) Interpretive mode reviews a target page/layout file against DESIGN.md's narrative guidance (imagery, layout, do's/don'ts) and proposes Edit-tool changes. In a non-shadcn project (no components.json), it falls back to an interpretive, agent-driven pass that uses DESIGN.md + theme.css as a guide — no automated className rewriting. Works for shadcn React, shadcn-svelte, shadcn-solid, and plain Tailwind / other projects. Reads the Bundle path from CLAUDE.md (`<!-- apply-style:bundle=… -->` marker) so the user doesn't need to re-specify it. Use when the user runs `/apply-style`, says "apply the design", "restyle shadcn components", "review this page against the Style", or after `npx shadcn add <thing>` to style a newly installed primitive.
+description: Apply a copydesigner Bundle (DESIGN.md + theme.css + shadcn.css) to a project — shadcn-aware but shadcn-optional. In a shadcn project (has components.json), two modes: (a) UI-component mode rewrites className strings on installed shadcn primitives (Button/Card/Badge etc.) so radius, shadow, and signature flourishes match the Style; (b) Interpretive mode reviews a target page/layout file against DESIGN.md's narrative guidance (imagery, layout, do's/don'ts) and proposes Edit-tool changes. In a non-shadcn project (no components.json), it falls back to an interpretive, agent-driven pass that uses DESIGN.md + theme.css as a guide — no automated className rewriting. Works for shadcn React, shadcn-svelte, shadcn-solid, and plain Tailwind / other projects. Reads the Bundle path from CLAUDE.md (`<!-- apply-style:bundle=… -->` marker) so the user doesn't need to re-specify it. Can also fetch a Bundle straight from a running copydesigner instance: pass a copydesigner Style URL (e.g. `http://localhost:3000/style/<slug>`) and the skill downloads the Bundle into `design/<slug>/` before applying it. Use when the user runs `/apply-style`, says "apply the design", "restyle shadcn components", "review this page against the Style", passes a copydesigner URL, or after `npx shadcn add <thing>` to style a newly installed primitive.
 ---
 
 # apply-style
@@ -14,6 +14,7 @@ description: Apply a copydesigner Bundle (DESIGN.md + theme.css + shadcn.css) to
 | `/apply-style` | **UI pass** | Deterministic regex edits to installed shadcn primitives in `aliases.ui` directory |
 | `/apply-style @src/routes/page.tsx` | **Interpretive review** | Reads DESIGN.md narrative sections + the target file, proposes alignment edits (imagery, layout, component usage) via the Edit tool |
 | `/apply-style ./styles/foo/` | **UI pass with explicit bundle** | Same as UI pass but uses the given Bundle path instead of probing |
+| `/apply-style http://localhost:3000/style/foo` | **Fetch then UI pass** | Downloads the Bundle from a copydesigner URL into `design/foo/`, then runs the UI pass |
 
 ## non-shadcn projects — one mode
 
@@ -22,11 +23,14 @@ No `components.json` ⇒ **universal mode**: an interpretive, agent-driven pass 
 ## Quick start
 
 ```
-/apply-style                          # UI pass; bundle path from CLAUDE.md or probe
-/apply-style @src/routes/index.tsx    # interpretive review of the landing page
+/apply-style                                  # UI pass; bundle path from CLAUDE.md or probe
+/apply-style @src/routes/index.tsx            # interpretive review of the landing page
+/apply-style http://localhost:3000/style/foo  # fetch the Bundle from copydesigner, then UI pass
 ```
 
 ## Workflow
+
+0. **Fetch from a URL first (only if the arg is an `http(s)` URL).** Run `node "$CLAUDE_SKILL_DIR/scripts/fetch-bundle.mjs" <url>`. It accepts either the browser URL (`…/style/<slug>`) or the API URL (`…/api/styles/<slug>/bundle`), downloads the Bundle, and writes it to `<projectRoot>/design/<slug>/`. It prints `{ bundleDir, slug, title, written, overwrote }`. Use that `bundleDir` as the `BUNDLE_ARG` for `discover.mjs` in step 1, and the `title` for `save-config.mjs`. The Bundle lands at the recommended `design/<slug>/` location, so skip the relocation offer in step 1 — just persist the marker once the run succeeds. If `overwrote` is `true`, mention that an existing `design/<slug>/` was refreshed.
 
 1. **Resolve the Bundle.** Run `node "$CLAUDE_SKILL_DIR/scripts/discover.mjs" [BUNDLE_ARG]`. It returns `{ projectKind, bundle, bundleSource, uiDir, uiFiles, tailwindVersion, entryCss, ... }`. `projectKind` is `shadcn` or `universal`; `bundleSource` is one of `arg` / `claude-md` / `probe` / `none`. (In universal mode `uiDir` is `null` and `uiFiles` is `[]`.)
    - If `none`: ask the user where the Bundle is, then re-run with the path.
@@ -109,6 +113,7 @@ The skill is safe to re-run. UI-pass edits detect already-applied state by looki
 
 All `.mjs`, Node 18+, no deps:
 
+- `scripts/fetch-bundle.mjs <URL>` — download a Bundle from a running copydesigner instance (accepts a `…/style/<slug>` or `…/api/styles/<slug>/bundle` URL) and write it to `design/<slug>/`. Prints `{ bundleDir, slug, title, written, overwrote }`. Run before `discover.mjs` when the arg is an http(s) URL.
 - `scripts/discover.mjs [BUNDLE_DIR]` — locate Bundle (via arg, CLAUDE.md marker, or probe), detect `projectKind`, read components.json (shadcn), list UI files, sniff Tailwind version + entry CSS.
 - `scripts/read-config.mjs` — extract the CLAUDE.md marker (`<!-- apply-style:bundle=PATH -->`). Used by discover.
 - `scripts/save-config.mjs <BUNDLE_PATH> [TITLE] [--universal]` — write/update the CLAUDE.md `## Applied design Style` section. Pass `--universal` for non-shadcn projects so the prose matches the interpretive pass.
