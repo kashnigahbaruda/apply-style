@@ -12,6 +12,8 @@
 //     bundle:       { dir, designMd, themeCss, shadcnCss } | null,
 //     bundleCandidates: string[],         // populated if multiple candidates found
 //     componentsJson: object | null,      // null in universal mode
+//     componentsJsonPath: string | null,  // path to the chosen components.json
+//     componentsJsonCandidates: string[], // monorepo: >1 components.json w/ different ui dirs
 //     uiDir: string | null,               // resolved filesystem path; null in universal mode
 //     entryCss: string | null,            // path to tailwind entry CSS, if known
 //     framework: 'react' | 'svelte' | 'solid' | 'vue' | 'unknown',
@@ -20,7 +22,7 @@
 //     warnings: string[],
 //   }
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { resolve, basename, dirname, extname, join } from 'node:path'
 
 const warnings = []
@@ -152,49 +154,257 @@ let projectKind = 'shadcn'
 let componentsJson = null
 let projectRoot = cwd
 let uiDir = null
+let componentsJsonCandidates = []
 
-const componentsJsonPath = findUp('components.json', cwd)
-if (componentsJsonPath) {
-  projectRoot = dirname(componentsJsonPath)
-  componentsJson = JSON.parse(readFileSync(componentsJsonPath, 'utf8'))
-  const uiAlias = componentsJson?.aliases?.ui
-  if (!uiAlias) {
-    warnings.push(
-      `components.json at ${componentsJsonPath} has no aliases.ui — treating as a universal (non-shadcn) project`,
-    )
-    projectKind = 'universal'
-  } else {
-    const resolvedUi = resolveAlias(uiAlias, projectRoot, componentsJson)
-    if (existsSync(resolvedUi)) {
-      uiDir = resolvedUi
+let componentsJsonPath = findUp('components.json', cwd)
+
+// Monorepo support: if nothing was found walking *up* from cwd, scan the common
+// workspace layout *down* from cwd (immediate children, plus apps/* and
+// packages/*). This lets `/apply-style` run from a monorepo root and still find
+// the shadcn package living in apps/web or packages/ui.
+if (!componentsJsonPath) {
+  const found = scanWorkspacesForComponentsJson(cwd)
+  if (found.length === 1) {
+    componentsJsonPath = found[0]
+  } else if (found.length > 1) {
+    // The documented shadcn monorepo has two components.json (app + ui package),
+    // both aliasing the *same* shared ui dir. Resolve each; if they collapse to
+    // one ui dir it's unambiguous, otherwise surface candidates for the user.
+    const byUiDir = new Map()
+    for (const cj of found) {
+      const r = tryResolveComponents(cj)
+      if (r.uiDir && !byUiDir.has(r.uiDir)) byUiDir.set(r.uiDir, cj)
+    }
+    if (byUiDir.size === 1) {
+      componentsJsonPath = [...byUiDir.values()][0]
     } else {
+      componentsJsonCandidates = found
       warnings.push(
-        `resolved ui dir does not exist (${resolvedUi}) — treating as a universal (non-shadcn) project`,
+        `found ${found.length} components.json files across workspaces (${found.join(', ')}). ` +
+          `Re-run from the package you want to style, or pass an explicit target path.`,
       )
-      projectKind = 'universal'
     }
   }
+}
+
+if (componentsJsonPath) {
+  const r = tryResolveComponents(componentsJsonPath)
+  componentsJson = r.componentsJson
+  projectRoot = r.projectRoot
+  if (r.uiDir) {
+    uiDir = r.uiDir
+  } else {
+    projectKind = 'universal'
+    if (r.warning) warnings.push(r.warning)
+  }
 } else {
-  // No components.json anywhere upward — universal mode. Anchor projectRoot at
-  // the nearest package.json (or cwd) so CSS/dep probes have a sensible base.
+  // No components.json up or down — universal mode. Anchor projectRoot at the
+  // nearest package.json (or cwd) so CSS/dep probes have a sensible base.
   projectKind = 'universal'
   const pkgPath = findUp('package.json', cwd)
   projectRoot = pkgPath ? dirname(pkgPath) : cwd
 }
 
-function resolveAlias(alias, root, json) {
-  // Heuristic: aliases use bare imports like '#/components/ui' or '@/components/ui'.
-  // We map the leading prefix to ./src/ (the dominant convention).
-  // For projects with non-standard layouts, the user can re-run with an explicit path.
+// ─── components.json → uiDir resolution ─────────────────────────────
+
+function tryResolveComponents(cjPath) {
+  const root = dirname(cjPath)
+  let cj
+  try {
+    cj = JSON.parse(readFileSync(cjPath, 'utf8'))
+  } catch {
+    return { componentsJson: null, projectRoot: root, uiDir: null, warning: `could not parse ${cjPath}` }
+  }
+  const uiAlias = cj?.aliases?.ui
+  if (!uiAlias) {
+    return {
+      componentsJson: cj,
+      projectRoot: root,
+      uiDir: null,
+      warning: `components.json at ${cjPath} has no aliases.ui — treating as a universal (non-shadcn) project`,
+    }
+  }
+  const resolved = resolveUiAlias(uiAlias, root)
+  if (resolved && existsSync(resolved)) {
+    return { componentsJson: cj, projectRoot: root, uiDir: resolved }
+  }
+  return {
+    componentsJson: cj,
+    projectRoot: root,
+    uiDir: null,
+    warning: `could not resolve aliases.ui (${uiAlias}) to an existing directory from ${root} — treating as a universal (non-shadcn) project`,
+  }
+}
+
+// Resolve a shadcn `aliases.ui` to a filesystem directory. Tries, in order:
+//   1. tsconfig/jsconfig `compilerOptions.paths` — covers monorepo path aliases
+//      like '@workspace/ui/*' → '../../packages/ui/src/*', and single-repo '@/*'.
+//   2. a workspace package resolved through node_modules — the '@workspace/ui'
+//      symlink → packages/ui, then '<pkg>/src/<sub>' or '<pkg>/<sub>'.
+//   3. the bare-prefix heuristic — '#/'|'@/' stripped, mapped under ./src or ./
+// Returns the first candidate that exists on disk, else the heuristic guess.
+function resolveUiAlias(alias, fromDir) {
+  const candidates = [
+    resolveViaTsconfig(alias, fromDir),
+    resolveViaWorkspacePackage(alias, fromDir),
+    resolveViaHeuristic(alias, fromDir),
+  ].filter(Boolean)
+  for (const c of candidates) if (existsSync(c)) return c
+  return candidates.length ? candidates[candidates.length - 1] : null
+}
+
+function resolveViaHeuristic(alias, root) {
   const stripped = alias.replace(/^(#|@)\//, '')
-  // Most shadcn projects have src/, some don't. Try src/ first, then root.
   const withSrc = join(root, 'src', stripped)
   if (existsSync(withSrc)) return withSrc
   const withoutSrc = join(root, stripped)
   if (existsSync(withoutSrc)) return withoutSrc
-  // Fallback to with-src even if it doesn't exist — caller will see the warning.
-  warnings.push(`could not resolve alias ${alias} — tried ${withSrc} and ${withoutSrc}`)
-  return withSrc
+  return withSrc // best guess; caller checks existence
+}
+
+function resolveViaTsconfig(alias, fromDir) {
+  const cfg = readTsPaths(fromDir)
+  if (!cfg) return null
+  for (const [pattern, targets] of Object.entries(cfg.paths)) {
+    if (!Array.isArray(targets) || !targets.length) continue
+    if (pattern.endsWith('/*')) {
+      const prefix = pattern.slice(0, -1) // keep trailing '/'
+      if (!alias.startsWith(prefix)) continue
+      const rest = alias.slice(prefix.length)
+      const target = targets[0].endsWith('/*') ? targets[0].slice(0, -1) : targets[0] + '/'
+      return resolve(cfg.baseDir, target + rest)
+    }
+    if (alias === pattern) return resolve(cfg.baseDir, targets[0])
+  }
+  return null
+}
+
+// Read compilerOptions.paths/baseUrl from tsconfig.json or jsconfig.json in
+// `dir`, following one level of *relative* `extends`. tsconfig is JSONC, so
+// comments/trailing commas are stripped first.
+function readTsPaths(dir) {
+  for (const name of ['tsconfig.json', 'jsconfig.json']) {
+    const p = join(dir, name)
+    if (!existsSync(p)) continue
+    const json = readJsonc(p)
+    if (!json) continue
+    const co = json.compilerOptions ?? {}
+    let paths = co.paths
+    let baseUrl = co.baseUrl
+    if (!paths && typeof json.extends === 'string' && json.extends.startsWith('.')) {
+      const ext = readJsonc(resolve(dir, json.extends))
+      if (ext?.compilerOptions) {
+        paths = ext.compilerOptions.paths
+        baseUrl = baseUrl ?? ext.compilerOptions.baseUrl
+      }
+    }
+    if (paths) return { paths, baseDir: resolve(dir, baseUrl ?? '.') }
+  }
+  return null
+}
+
+function resolveViaWorkspacePackage(alias, fromDir) {
+  if (!alias.includes('/')) return null
+  const parts = alias.split('/')
+  const pkgName = alias.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
+  const sub = (alias.startsWith('@') ? parts.slice(2) : parts.slice(1)).join('/')
+  const pkgDir = findPackageDirViaNodeModules(pkgName, fromDir)
+  if (!pkgDir) return null
+  const withSrc = resolve(pkgDir, 'src', sub)
+  if (existsSync(withSrc)) return withSrc
+  const bare = resolve(pkgDir, sub)
+  if (existsSync(bare)) return bare
+  return withSrc // shadcn's documented layout is <pkg>/src/<sub>
+}
+
+// Walk up from fromDir looking for node_modules/<name>; in a workspace this is a
+// symlink to the real package dir (e.g. packages/ui), so realpath it.
+function findPackageDirViaNodeModules(name, fromDir) {
+  let dir = fromDir
+  for (let i = 0; i < 8; i++) {
+    const pj = join(dir, 'node_modules', name, 'package.json')
+    if (existsSync(pj)) {
+      try {
+        return dirname(realpathSync(pj))
+      } catch {
+        return dirname(pj)
+      }
+    }
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return null
+}
+
+function scanWorkspacesForComponentsJson(root) {
+  const found = []
+  for (const parent of [root, join(root, 'apps'), join(root, 'packages')]) {
+    let entries
+    try {
+      entries = readdirSync(parent, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name === 'node_modules') continue
+      const cj = join(parent, e.name, 'components.json')
+      if (existsSync(cj)) found.push(cj)
+    }
+  }
+  return found
+}
+
+// Minimal JSONC reader: strips // and /* */ comments and trailing commas,
+// respecting string literals. Returns null on read/parse failure.
+function readJsonc(path) {
+  let text
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch {
+    return null
+  }
+  let out = ''
+  let inStr = false
+  let quote = ''
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    const next = text[i + 1]
+    if (inStr) {
+      out += c
+      if (c === '\\') {
+        out += next ?? ''
+        i++
+      } else if (c === quote) {
+        inStr = false
+      }
+      continue
+    }
+    if (c === '"' || c === "'") {
+      inStr = true
+      quote = c
+      out += c
+      continue
+    }
+    if (c === '/' && next === '/') {
+      while (i < text.length && text[i] !== '\n') i++
+      out += '\n'
+      continue
+    }
+    if (c === '/' && next === '*') {
+      i += 2
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++
+      i++ // skip past the closing '/'
+      continue
+    }
+    out += c
+  }
+  out = out.replace(/,(\s*[}\]])/g, '$1')
+  try {
+    return JSON.parse(out)
+  } catch {
+    return null
+  }
 }
 
 // ─── Entry CSS path ─────────────────────────────────────────────────
@@ -316,6 +526,8 @@ const out = {
   bundleSource, // 'arg' | 'claude-md' | 'probe' | 'none' — orchestrator uses this to decide whether to offer persisting via save-config.mjs
   bundleCandidates,
   componentsJson,
+  componentsJsonPath,
+  componentsJsonCandidates, // populated when a monorepo has >1 components.json resolving to different ui dirs
   projectRoot,
   uiDir,
   entryCss,
